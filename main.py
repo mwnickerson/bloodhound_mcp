@@ -10,6 +10,7 @@ import base64
 import binascii
 import json
 import logging
+import os
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -92,6 +93,45 @@ def _handle_tool_call(info_type: str, handlers: dict, **context):
     except Exception as e:
         logger.error(f"Error in {info_type}: {str(e)}")
         return json.dumps({"error": f"Unexpected error in {info_type}: {str(e)}"})
+
+
+FILE_ROOT_ENV_VAR = "BLOODHOUND_MCP_FILE_ROOT"
+
+
+def _allowed_file_root() -> Path:
+    """Return the canonical root directory that caller-supplied file paths must stay inside."""
+    configured_root = os.environ.get(FILE_ROOT_ENV_VAR)
+    root = Path(configured_root).expanduser() if configured_root else Path.cwd()
+    return root.resolve()
+
+
+def _resolve_confined_file_path(file_path: str) -> Path:
+    """Resolve a caller-supplied relative path and confine it to the allowed file root.
+
+    The path is interpreted relative to the allowed root (BLOODHOUND_MCP_FILE_ROOT
+    when set, otherwise the process working directory), resolved canonically with
+    symlinks followed, and rejected if it escapes that root.
+    """
+    if file_path is None or not str(file_path).strip():
+        raise ValueError("file_path is required")
+    raw_path = Path(file_path)
+    if raw_path.is_absolute():
+        raise ValueError(
+            "Absolute paths are not allowed; pass a path relative to the allowed "
+            f"file root ({FILE_ROOT_ENV_VAR} or the process working directory): "
+            f"{file_path}"
+        )
+    if ".." in raw_path.parts:
+        raise ValueError(
+            f"Path traversal ('..') is not allowed in file paths: {file_path}"
+        )
+    root = _allowed_file_root()
+    resolved_path = (root / raw_path).resolve()
+    if not resolved_path.is_relative_to(root):
+        raise ValueError(
+            f"Path escapes the allowed file root {root}: {file_path}"
+        )
+    return resolved_path
 
 
 # Create the prompts
@@ -1012,7 +1052,7 @@ def custom_nodes(
         config_json: JSON string or object for updating a node kind's display config (for update)
         icon_config_json: JSON string or object for validating icon config (for validate_icon)
         extension_json: JSON string or object for BloodHound v9 OpenGraph extension upsert
-        extension_file_path: local JSON file path for BloodHound v9 OpenGraph extension upsert
+        extension_file_path: JSON file path for BloodHound v9 OpenGraph extension upsert, relative to the allowed file root (BLOODHOUND_MCP_FILE_ROOT, defaulting to the process working directory); absolute paths and paths escaping the root are rejected
         extension_id: OpenGraph extension ID for delete
         schemas: schema name or list of schema names for extension edge filtering
         is_traversable: bool or BloodHound filter string (for example: eq:true)
@@ -1076,7 +1116,7 @@ def custom_nodes(
 
     def _extension_payload():
         if extension_file_path:
-            path = Path(extension_file_path)
+            path = _resolve_confined_file_path(extension_file_path)
             if not path.exists():
                 raise FileNotFoundError(f"Extension file not found: {path}")
             if not path.is_file():
@@ -1289,7 +1329,7 @@ def asset_groups(
 
 def _upload_to_job(job_id: int, file_path: str) -> dict:
     """Helper for multi-file upload: validate, detect content type, upload to existing job."""
-    path = Path(file_path)
+    path = _resolve_confined_file_path(file_path)
     bloodhound_api.file_upload._validate_file(path)
     content_type = bloodhound_api.file_upload._content_type_for_name(path.name)
     file_data = path.read_bytes()
@@ -1341,14 +1381,16 @@ def file_upload(
 
     Args:
         info_type: operation to perform (default: upload)
-        file_path: absolute path to collection file (.zip or .json)
+        file_path: path to collection file (.zip or .json) relative to the allowed file root (BLOODHOUND_MCP_FILE_ROOT, defaulting to the process working directory); absolute paths and paths escaping the root are rejected
         job_id: upload job ID (required for upload_to_job and end_job)
         file_name: collection file name for byte upload modes (.zip or .json)
         file_bytes_base64: base64-encoded collection bytes for byte upload modes
         content_type: optional override for byte upload content type
     """
     handlers = {
-        "upload": lambda: bloodhound_api.file_upload.upload_collection_file(file_path),
+        "upload": lambda: bloodhound_api.file_upload.upload_collection_file(
+            str(_resolve_confined_file_path(file_path))
+        ),
         "start_job": lambda: {"job_id": bloodhound_api.file_upload.start_upload()},
         "upload_to_job": lambda: _upload_to_job(job_id, file_path),
         "upload_bytes": lambda: bloodhound_api.file_upload.upload_collection_bytes(

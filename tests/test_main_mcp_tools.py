@@ -1380,33 +1380,38 @@ class TestCustomNodes:
         api.opengraph_extensions.upsert_extension.assert_called_once_with(payload)
 
     @patch("main.bloodhound_api")
-    def test_extension_upsert_accepts_file_path(self, api, tmp_path):
+    def test_extension_upsert_accepts_file_path(self, api, tmp_path, monkeypatch):
         payload = {"schema": {"name": "GitHub"}, "node_kinds": []}
         extension_file = tmp_path / "github-extension.json"
         extension_file.write_text(json.dumps(payload))
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         api.opengraph_extensions.upsert_extension.return_value = {"data": {"id": 3}}
 
         result = json.loads(
             main.custom_nodes(
                 info_type="extension_upsert",
-                extension_file_path=str(extension_file),
+                extension_file_path=extension_file.name,
             )
         )
 
         assert result["info_type"] == "extension_upsert"
         assert result["data"]["source"]["type"] == "file"
         assert result["data"]["source"]["file_name"] == "github-extension.json"
+        assert result["data"]["source"]["path"] == str(extension_file.resolve())
         api.opengraph_extensions.upsert_extension.assert_called_once_with(payload)
 
     @patch("main.bloodhound_api")
-    def test_extension_upsert_rejects_non_json_file_path(self, api, tmp_path):
+    def test_extension_upsert_rejects_non_json_file_path(
+        self, api, tmp_path, monkeypatch
+    ):
         extension_file = tmp_path / "github-extension.txt"
         extension_file.write_text("{}")
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
 
         result = json.loads(
             main.custom_nodes(
                 info_type="extension_upsert",
-                extension_file_path=str(extension_file),
+                extension_file_path=extension_file.name,
             )
         )
 
@@ -1650,9 +1655,10 @@ class TestResponseFormat:
 class TestFileUpload:
     """Tests for file_upload composite tool"""
 
-    def test_upload_dispatches_to_upload_collection_file(self, tmp_path):
+    def test_upload_dispatches_to_upload_collection_file(self, tmp_path, monkeypatch):
         zip_file = tmp_path / "sharphound.zip"
         zip_file.write_bytes(b"PK\x03\x04fakezip")
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         expected = {
             "job_id": 1,
             "file_name": "sharphound.zip",
@@ -1662,9 +1668,13 @@ class TestFileUpload:
         }
         with patch("main.bloodhound_api") as mock_api:
             mock_api.file_upload.upload_collection_file.return_value = expected
-            result = json.loads(main.file_upload(info_type="upload", file_path=str(zip_file)))
+            result = json.loads(
+                main.file_upload(info_type="upload", file_path=zip_file.name)
+            )
         assert result["data"] == expected
-        mock_api.file_upload.upload_collection_file.assert_called_once_with(str(zip_file))
+        mock_api.file_upload.upload_collection_file.assert_called_once_with(
+            str(zip_file.resolve())
+        )
 
     def test_start_job_returns_job_id(self):
         with patch("main.bloodhound_api") as mock_api:
@@ -1672,15 +1682,18 @@ class TestFileUpload:
             result = json.loads(main.file_upload(info_type="start_job"))
         assert result["data"]["job_id"] == 42
 
-    def test_upload_to_job(self, tmp_path):
+    def test_upload_to_job(self, tmp_path, monkeypatch):
         json_file = tmp_path / "users.json"
         json_file.write_bytes(b'{"data":[]}')
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         with patch("main.bloodhound_api") as mock_api:
             mock_api.file_upload._validate_file.return_value = None
             mock_api.file_upload._content_type_for_name.return_value = "application/json"
             mock_api.file_upload.upload_file.return_value = None
             result = json.loads(
-                main.file_upload(info_type="upload_to_job", job_id=7, file_path=str(json_file))
+                main.file_upload(
+                    info_type="upload_to_job", job_id=7, file_path=json_file.name
+                )
             )
         assert result["data"]["job_id"] == 7
         assert result["data"]["file_name"] == "users.json"
@@ -1783,31 +1796,38 @@ class TestFileUpload:
         ):
             assert valid in result["error"]
 
-    def test_api_error_propagation(self, tmp_path):
+    def test_api_error_propagation(self, tmp_path, monkeypatch):
         zip_file = tmp_path / "test.zip"
         zip_file.write_bytes(b"data")
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         with patch("main.bloodhound_api") as mock_api:
             mock_api.file_upload.upload_collection_file.side_effect = make_api_error(500)
-            result = json.loads(main.file_upload(info_type="upload", file_path=str(zip_file)))
+            result = json.loads(
+                main.file_upload(info_type="upload", file_path=zip_file.name)
+            )
         assert "error" in result
         assert "500" in result["error"]
 
-    def test_connection_error_propagation(self, tmp_path):
+    def test_connection_error_propagation(self, tmp_path, monkeypatch):
         zip_file = tmp_path / "test.zip"
         zip_file.write_bytes(b"data")
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         with patch("main.bloodhound_api") as mock_api:
             mock_api.file_upload.upload_collection_file.side_effect = (
                 BloodhoundConnectionError("connection refused")
             )
-            result = json.loads(main.file_upload(info_type="upload", file_path=str(zip_file)))
+            result = json.loads(
+                main.file_upload(info_type="upload", file_path=zip_file.name)
+            )
         assert "error" in result
         assert "connection" in result["error"].lower()
 
-    def test_file_upload_returns_valid_json(self, tmp_path):
+    def test_file_upload_returns_valid_json(self, tmp_path, monkeypatch):
         zip_file = tmp_path / "test.zip"
         zip_file.write_bytes(b"PK")
+        monkeypatch.setenv("BLOODHOUND_MCP_FILE_ROOT", str(tmp_path))
         with patch("main.bloodhound_api") as mock_api:
             mock_api.file_upload.upload_collection_file.return_value = {"status": "ok"}
-            result = main.file_upload(info_type="upload", file_path=str(zip_file))
+            result = main.file_upload(info_type="upload", file_path=zip_file.name)
         assert isinstance(result, str)
         json.loads(result)

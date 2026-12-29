@@ -205,6 +205,16 @@ BLOODHOUND_TOKEN_KEY = "your-token-key"
 2. Navigate to **Administration** → **API Tokens**
 3. Create a new token and copy the Token ID and Token Key into your `.env`
 
+### File Path Confinement
+
+`custom_nodes(info_type="extension_upsert", extension_file_path=...)` and `file_upload(..., file_path=...)` accept only relative paths inside an allowed root directory. Absolute paths, `..` traversal segments, and symlinks that resolve outside the root are rejected.
+
+The allowed root defaults to the server's process working directory and can be overridden with an environment variable:
+
+```env
+BLOODHOUND_MCP_FILE_ROOT=/path/to/files
+```
+
 ---
 
 ## Usage
